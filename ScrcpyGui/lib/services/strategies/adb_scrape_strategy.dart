@@ -29,15 +29,21 @@ class AdbScrapeStrategy implements IconFetchStrategy {
     void Function(Map<String, String> categories)? onCategoriesLoaded,
     void Function(int current, int total, String status)? onProgress,
   }) async {
-    // Build pending set, skipping already-cached icons when not forcing.
+    // Build pending sets, skipping already-cached icons/labels when not forcing.
     final pendingIcon = <String>{};
+    final pendingLabel = <String>{};
     LogService.info('AdbScrapeStrategy', 'Starting fetch for device=${LogService.sanitizeDevice(deviceId)} packages=${packages.length} forceUpdate=$forceUpdate');
     for (final pkg in packages) {
       if (forceUpdate) {
         pendingIcon.add(pkg);
+        pendingLabel.add(pkg);
       } else {
         final cached = await AppIconCache.getCachedIconIfExists(pkg);
         if (cached == null) pendingIcon.add(pkg);
+        final knownLabel = labels[pkg];
+        if (knownLabel == null || knownLabel.isEmpty || knownLabel == pkg) {
+          pendingLabel.add(pkg);
+        }
       }
     }
 
@@ -52,7 +58,7 @@ class AdbScrapeStrategy implements IconFetchStrategy {
 
       final futures = chunk.map((pkg) async {
         final File? result;
-        if (!pendingIcon.contains(pkg)) {
+        if (!pendingIcon.contains(pkg) && !pendingLabel.contains(pkg)) {
           result = await AppIconCache.getCachedIconIfExists(pkg);
           current++;
           onProgress?.call(current, total, 'Skipped $pkg');
@@ -61,6 +67,8 @@ class AdbScrapeStrategy implements IconFetchStrategy {
             pkg: pkg,
             deviceId: deviceId,
             pendingIcon: pendingIcon,
+            pendingLabel: pendingLabel,
+            onLabelDiscovered: onLabelDiscovered,
           );
           current++;
           onProgress?.call(current, total, 'Fetched $pkg');
@@ -126,10 +134,49 @@ class AdbScrapeStrategy implements IconFetchStrategy {
     return candidates.first;
   }
 
+  /// Attempts to extract the friendly label from [archive].
+  /// Returns the unresolved `android:label` resource ID if `base.apk`'s
+  /// `resources.arsc` could not resolve it (e.g. strings live in a language
+  /// split APK), or null otherwise.
+  int? _tryExtractLabel(
+    Archive archive,
+    String pkg,
+    Set<String> pendingLabel,
+    void Function(String pkg, String label) onLabelDiscovered,
+  ) {
+    if (!pendingLabel.contains(pkg)) return null;
+    final manifestEntry = archive.files.firstWhere(
+      (f) => f.name == 'AndroidManifest.xml',
+      orElse: () => ArchiveFile('', 0, Uint8List(0)),
+    );
+    if (manifestEntry.size == 0) return null;
+
+    final arscEntry = archive.files.firstWhere(
+      (f) => f.name == 'resources.arsc',
+      orElse: () => ArchiveFile('', 0, Uint8List(0)),
+    );
+    final outResId = <int?>[];
+    final label = resolveAppLabel(
+      manifestBytes: Uint8List.fromList(manifestEntry.content as List<int>),
+      arscBytes: arscEntry.size > 0
+          ? Uint8List.fromList(arscEntry.content as List<int>)
+          : null,
+      outResId: outResId,
+    );
+    if (label != null && label.isNotEmpty) {
+      pendingLabel.remove(pkg);
+      onLabelDiscovered(pkg, label);
+      return null;
+    }
+    return outResId.isNotEmpty ? outResId.first : null;
+  }
+
   Future<File?> _processAdb({
     required String pkg,
     required String deviceId,
     required Set<String> pendingIcon,
+    required Set<String> pendingLabel,
+    required void Function(String pkg, String label) onLabelDiscovered,
   }) async {
     File? tempApk;
     try {
@@ -143,7 +190,11 @@ class AdbScrapeStrategy implements IconFetchStrategy {
           .map((m) => m.group(1)!.trim())
           .toList();
 
-      if (allApkPaths.isEmpty) return null;
+      if (allApkPaths.isEmpty) {
+        return pendingIcon.contains(pkg)
+            ? null
+            : await AppIconCache.getCachedIconIfExists(pkg);
+      }
 
       int apkScore(String path) {
         for (var i = 0; i < _densityOrder.length; i++) {
@@ -154,7 +205,10 @@ class AdbScrapeStrategy implements IconFetchStrategy {
 
       allApkPaths.sort((a, b) => apkScore(a).compareTo(apkScore(b)));
 
-      File? iconFile;
+      File? iconFile = pendingIcon.contains(pkg)
+          ? null
+          : await AppIconCache.getCachedIconIfExists(pkg);
+      int? unresolvedLabelResId;
       tempApk = File(
         '${Directory.systemTemp.path}${Platform.pathSeparator}${pkg}_icon_tmp.apk',
       );
@@ -169,6 +223,10 @@ class AdbScrapeStrategy implements IconFetchStrategy {
 
           try {
             final archive = ZipDecoder().decodeBytes(await tempApk.readAsBytes());
+            if (apkPath.endsWith('base.apk')) {
+              unresolvedLabelResId ??=
+                  _tryExtractLabel(archive, pkg, pendingLabel, onLabelDiscovered);
+            }
             final iconEntry = _findIconEntry(archive);
             if (iconEntry != null) {
               final iconBytes = iconEntry.content as List<int>;
@@ -188,14 +246,74 @@ class AdbScrapeStrategy implements IconFetchStrategy {
             deviceId: deviceId,
             allApkPaths: allApkPaths,
             tempApk: tempApk,
+            pendingLabel: pendingLabel,
+            onLabelDiscovered: onLabelDiscovered,
+            onUnresolvedLabelResId: (id) => unresolvedLabelResId ??= id,
           );
           if (iconFile != null) pendingIcon.remove(pkg);
         }
       }
 
+      // If icon came from a split APK or was already cached, pull base.apk
+      // once to extract the friendly label.
+      if (pendingLabel.contains(pkg)) {
+        final basePath = allApkPaths.firstWhere(
+          (p) => p.endsWith('base.apk'),
+          orElse: () => allApkPaths.first,
+        );
+        final pullResult = await AdbService.runAdbProcess(
+          ['-s', deviceId, 'pull', basePath, tempApk.path],
+        );
+        if (pullResult.exitCode == 0) {
+          try {
+            final archive = ZipDecoder().decodeBytes(await tempApk.readAsBytes());
+            unresolvedLabelResId ??=
+                _tryExtractLabel(archive, pkg, pendingLabel, onLabelDiscovered);
+          } catch (_) {}
+        }
+      }
+
+      // Language split APK fallback: some App Bundles store localized strings
+      // in split_config.<lang>.apk rather than base.apk.
+      if (pendingLabel.contains(pkg) && unresolvedLabelResId != null) {
+        final splits = allApkPaths
+            .where((p) => !p.endsWith('base.apk'))
+            .toList()
+          ..sort((a, b) {
+            final aEn = a.contains('split_config.en') ? 0 : 1;
+            final bEn = b.contains('split_config.en') ? 0 : 1;
+            return aEn.compareTo(bEn);
+          });
+        for (final splitPath in splits) {
+          final splitPull = await AdbService.runAdbProcess(
+            ['-s', deviceId, 'pull', splitPath, tempApk.path],
+          );
+          if (splitPull.exitCode != 0) continue;
+          try {
+            final splitArc = ZipDecoder().decodeBytes(await tempApk.readAsBytes());
+            final splitArsc = splitArc.files.firstWhere(
+              (f) => f.name == 'resources.arsc',
+              orElse: () => ArchiveFile('', 0, Uint8List(0)),
+            );
+            if (splitArsc.size == 0) continue;
+            final label = resolveStringResIdFromArsc(
+              arscBytes: Uint8List.fromList(splitArsc.content as List<int>),
+              resId: unresolvedLabelResId!,
+            );
+            if (label != null && label.isNotEmpty) {
+              pendingLabel.remove(pkg);
+              onLabelDiscovered(pkg, label);
+              break;
+            }
+          } catch (_) {}
+        }
+      }
+
       return iconFile;
     } catch (_) {
-      return null;
+      return pendingIcon.contains(pkg)
+          ? null
+          : await AppIconCache.getCachedIconIfExists(pkg);
     } finally {
       try {
         if (tempApk != null && await tempApk.exists()) await tempApk.delete();
@@ -208,6 +326,9 @@ class AdbScrapeStrategy implements IconFetchStrategy {
     required String deviceId,
     required List<String> allApkPaths,
     required File tempApk,
+    required Set<String> pendingLabel,
+    required void Function(String pkg, String label) onLabelDiscovered,
+    void Function(int resId)? onUnresolvedLabelResId,
   }) async {
     final basePath = allApkPaths.firstWhere(
       (p) => p.endsWith('base.apk'),
@@ -221,6 +342,9 @@ class AdbScrapeStrategy implements IconFetchStrategy {
       if (pullResult.exitCode != 0) return null;
 
       final archive = ZipDecoder().decodeBytes(await tempApk.readAsBytes());
+      final unresolvedId =
+          _tryExtractLabel(archive, pkg, pendingLabel, onLabelDiscovered);
+      if (unresolvedId != null) onUnresolvedLabelResId?.call(unresolvedId);
 
       final manifestEntry = archive.files.firstWhere(
         (f) => f.name == 'AndroidManifest.xml',
