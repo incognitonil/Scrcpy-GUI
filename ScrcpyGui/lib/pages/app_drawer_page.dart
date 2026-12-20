@@ -176,19 +176,22 @@ class _AppDrawerPageState extends State<AppDrawerPage> {
     final deviceId = dm.selectedDevice;
     final controller = context.read<AppIconController>();
     final settings = controller.appDrawerSettings;
-    final displaySize = deviceId == null
+    final info = deviceId == null
         ? null
-        : DeviceManagerService.devicesInfo[deviceId]?.displaySize;
+        : DeviceManagerService.devicesInfo[deviceId];
+    final windowTitle = buildAppWindowTitle(
+      appName: controller.labelFor(packageName),
+      deviceName: info?.deviceName,
+    );
 
     final command = buildAppLaunchCommand(
       template: settings.appLaunchCommand,
       packageName: packageName,
       useVirtualDisplay: settings.useVirtualDisplay,
       virtualDisplayRatio: settings.virtualDisplayRatio,
-      deviceDisplaySize: displaySize,
+      deviceDisplaySize: info?.displaySize,
       serial: deviceId,
-      windowTitle: packageName,
-      quoteWindowTitle: false,
+      windowTitle: windowTitle,
     );
 
     // The appended --serial, --start-app and --window-title are not device
@@ -211,9 +214,9 @@ class _AppDrawerPageState extends State<AppDrawerPage> {
     final label = controller.labelFor(packageName);
     final settings = controller.appDrawerSettings;
     final serial = context.read<DeviceManagerService>().selectedDevice;
-    final displaySize = serial == null
+    final info = serial == null
         ? null
-        : DeviceManagerService.devicesInfo[serial]?.displaySize;
+        : DeviceManagerService.devicesInfo[serial];
 
     // Build the same command as _launchApp. The selected device's serial is
     // baked in, since scrcpy refuses to start with two phones attached.
@@ -222,8 +225,11 @@ class _AppDrawerPageState extends State<AppDrawerPage> {
       packageName: packageName,
       useVirtualDisplay: settings.useVirtualDisplay,
       virtualDisplayRatio: settings.virtualDisplayRatio,
-      deviceDisplaySize: displaySize,
-      windowTitle: label,
+      deviceDisplaySize: info?.displaySize,
+      windowTitle: buildAppWindowTitle(
+        appName: label,
+        deviceName: info?.deviceName,
+      ),
       quoteWindowTitle: true,
     );
     final command = serial == null

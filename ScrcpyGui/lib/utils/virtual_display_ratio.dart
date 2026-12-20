@@ -202,6 +202,20 @@ String stripVirtualDisplayFlags(
   return kept.join(' ');
 }
 
+/// Builds the default scrcpy window title for an app launched from the App
+/// Drawer: `<appName> - <deviceName>` when a friendly device name is known,
+/// or `<appName>` otherwise.
+String buildAppWindowTitle({
+  required String appName,
+  String? deviceName,
+}) {
+  final app = appName.trim();
+  final device = deviceName?.trim() ?? '';
+  if (device.isEmpty) return app;
+  if (app.isEmpty) return device;
+  return '$app - $device';
+}
+
 /// Assembles the full scrcpy launch command for [packageName] in the App
 /// Drawer, applying Virtual Display settings and target resolution.
 String buildAppLaunchCommand({
@@ -250,10 +264,11 @@ String buildAppLaunchCommand({
 
   if (!stripped.contains('--window-title')) {
     final title = windowTitle ?? packageName;
-    if (quoteWindowTitle) {
-      buffer.write(' "--window-title=$title"');
+    final escaped = title.replaceAll('"', '\\"');
+    if (quoteWindowTitle || title.contains(' ') || title.contains('"')) {
+      buffer.write(' --window-title="$escaped"');
     } else {
-      buffer.write(' --window-title=$title');
+      buffer.write(' --window-title=$escaped');
     }
   }
 
