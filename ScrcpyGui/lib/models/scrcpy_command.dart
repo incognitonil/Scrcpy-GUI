@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:path/path.dart' as p;
 
 /// Every `--record-format` value (recording.md).
@@ -814,12 +816,43 @@ class ScrcpyCommand {
   static final _signedInt = RegExp(r'^-?\d+$');
   static final _bitRate = RegExp(r'^\d+[KkMm]?$');
   static final _signedDecimal = RegExp(r'^-?\d+(\.\d+)?$');
+  static final _extraVideoBitRate = RegExp(
+    r'(?:^|\s)(?:--video-bit-rate(?:=|\s|$)|-b(?:=|\s|$))',
+  );
+
+  /// Computes a default video bitrate (e.g. '10M') scaled linearly by pixel
+  /// area relative to scrcpy's 8M default at 1080p (1920x1080), clamped to
+  /// [2M, 32M]. If [maxSize] is smaller than the longest edge, scales the
+  /// effective capture dimensions down accordingly.
+  static String? scaledDefaultVideoBitRate(
+    int width,
+    int height, {
+    String maxSize = '',
+  }) {
+    if (width <= 0 || height <= 0) return null;
+    var w = width.toDouble();
+    var h = height.toDouble();
+    final limit = int.tryParse(maxSize);
+    final longest = math.max(width, height);
+    if (limit != null && limit > 0 && limit < longest) {
+      final factor = limit / longest;
+      w *= factor;
+      h *= factor;
+    }
+    const refPixels = 1920 * 1080;
+    final mbps = (8.0 * (w * h) / refPixels).round().clamp(2, 32);
+    return '${mbps}M';
+  }
 
   /// Generates the flag portion of the scrcpy command.
   ///
   /// Window title and serial are NOT included; CommandNotifier.fullCommand
   /// handles those, and passes the folder bare recording names go to.
-  String toCliString({String recordingsDirectory = '', DateTime? now}) {
+  String toCliString({
+    String recordingsDirectory = '',
+    DateTime? now,
+    String? defaultVideoBitRate,
+  }) {
     final parts = <String>[];
 
     // GeneralCastOptions
@@ -833,6 +866,14 @@ class ScrcpyCommand {
     if (stayAwake) parts.add('--stay-awake');
     if (_bitRate.hasMatch(videoBitRate)) {
       parts.add('--video-bit-rate=$videoBitRate');
+    } else if (defaultVideoBitRate != null &&
+        _bitRate.hasMatch(defaultVideoBitRate) &&
+        !noVideo &&
+        !otg &&
+        !useCamera &&
+        !_extraVideoBitRate.hasMatch(extraParameters) &&
+        !extraParameters.split(RegExp(r'\s+')).contains('--no-video')) {
+      parts.add('--video-bit-rate=$defaultVideoBitRate');
     }
     if (maxFps.isNotEmpty) parts.add('--max-fps=$maxFps');
     if (maxSize.isNotEmpty) parts.add('--max-size=$maxSize');

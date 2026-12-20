@@ -102,6 +102,13 @@ class _CommandActionsPanelState extends State<CommandActionsPanel> {
                   final isWirelessSelected = selected?.contains(':') ?? false;
                   final isDropdownEnabled = devices.length > 1;
 
+                  final selectedDeviceObj = selected != null
+                      ? devices.where((d) => d.serial == selected).firstOrNull
+                      : null;
+                  final selectedLabel = selectedDeviceObj != null
+                      ? deviceManager.labelFor(selectedDeviceObj)
+                      : '';
+
                   return LayoutBuilder(
                     builder: (context, constraints) {
                       final bool showIpField =
@@ -121,43 +128,46 @@ class _CommandActionsPanelState extends State<CommandActionsPanel> {
                             // InputDecorationTheme; a bare DropdownButton is not
                             // an InputDecorator and would keep Material's
                             // underline next to the outlined IP/port fields.
-                            child: DropdownButtonFormField<String>(
-                              isExpanded: true,
-                              initialValue: selected,
-                              style: TextStyle(color: context.appTextPrimary, fontSize: kFontSize),
-                              dropdownColor: context.appSurface,
-                              decoration: InputDecoration(
-                                filled: true,
-                                fillColor: context.appInputFill,
-                                contentPadding: const EdgeInsets.symmetric(
-                                  horizontal: kRowHorizontalPadding,
-                                  vertical: kRowVerticalPadding / 2,
-                                ),
-                              ),
-                              hint: Text(
-                                deviceManager.devicesLoaded
-                                    ? 'Select Device'
-                                    : 'Loading devices...',
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(color: context.appTextSecondary, fontSize: kFontSize),
-                              ),
-                              items: devices.map((device) {
-                                return DropdownMenuItem<String>(
-                                  value: device.serial,
-                                  child: Text(
-                                    device.label,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(color: context.appTextPrimary, fontSize: kFontSize),
+                            child: Tooltip(
+                              message: selectedLabel,
+                              child: DropdownButtonFormField<String>(
+                                isExpanded: true,
+                                initialValue: selected,
+                                style: TextStyle(color: context.appTextPrimary, fontSize: kFontSize),
+                                dropdownColor: context.appSurface,
+                                decoration: InputDecoration(
+                                  filled: true,
+                                  fillColor: context.appInputFill,
+                                  contentPadding: const EdgeInsets.symmetric(
+                                    horizontal: kRowHorizontalPadding,
+                                    vertical: kRowVerticalPadding / 2,
                                   ),
-                                );
-                              }).toList(),
-                              onChanged: isDropdownEnabled
-                                  ? (value) {
-                                      if (value != null) {
-                                        deviceManager.selectedDevice = value;
+                                ),
+                                hint: Text(
+                                  deviceManager.devicesLoaded
+                                      ? 'Select Device'
+                                      : 'Loading devices...',
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(color: context.appTextSecondary, fontSize: kFontSize),
+                                ),
+                                items: devices.map((device) {
+                                  return DropdownMenuItem<String>(
+                                    value: device.serial,
+                                    child: Text(
+                                      deviceManager.labelFor(device),
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(color: context.appTextPrimary, fontSize: kFontSize),
+                                    ),
+                                  );
+                                }).toList(),
+                                onChanged: isDropdownEnabled
+                                    ? (value) {
+                                        if (value != null) {
+                                          deviceManager.selectedDevice = value;
+                                        }
                                       }
-                                    }
-                                  : null,
+                                    : null,
+                              ),
                             ),
                           ),
                           IconButton(

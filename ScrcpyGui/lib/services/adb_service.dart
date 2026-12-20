@@ -10,6 +10,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
+import '../models/phone_info_model.dart';
 import 'log_service.dart';
 import 'settings_service.dart';
 import 'shell_runner.dart';
@@ -49,11 +50,24 @@ class AdbDevice {
     _ => 'Device is $state',
   };
 
-  /// Picker text: "Model (serial)", or the serial with an unusable state.
-  String get label {
-    final name = model == null ? serial : '$model ($serial)';
-    return isReady ? name : '$name ($state)';
+  /// Title text: "<friendlyName> <serial> <model>" with missing parts omitted.
+  String displayTitle({String? friendlyName}) {
+    return [
+      if (friendlyName != null && friendlyName.trim().isNotEmpty)
+        friendlyName.trim(),
+      serial,
+      if (model != null && model!.trim().isNotEmpty) model!.trim(),
+    ].join(' ');
   }
+
+  /// Picker text: "<friendlyName> <serial> <model>", or with an unusable state.
+  String labelWith({String? friendlyName}) {
+    final base = displayTitle(friendlyName: friendlyName);
+    return isReady ? base : '$base ($state)';
+  }
+
+  /// Picker text without a friendly name.
+  String get label => labelWith();
 }
 
 class AdbService {
@@ -397,6 +411,62 @@ class AdbService {
       '-s',
       deviceId,
     ]);
+  }
+
+  /// Parses `adb shell wm size` output, preferring `Override size` over
+  /// `Physical size`. Returns null when no positive dimensions are found.
+  static DisplaySize? parseDisplaySize(String wmSizeOutput) {
+    final match =
+        RegExp(r'Override size:\s*(\d+)x(\d+)').firstMatch(wmSizeOutput) ??
+        RegExp(r'Physical size:\s*(\d+)x(\d+)').firstMatch(wmSizeOutput);
+    if (match == null) return null;
+    final width = int.tryParse(match.group(1)!);
+    final height = int.tryParse(match.group(2)!);
+    if (width == null || height == null || width <= 0 || height <= 0) {
+      return null;
+    }
+    return (width: width, height: height);
+  }
+
+  /// Queries the device's display resolution via `adb shell wm size`.
+  static Future<DisplaySize?> getDisplaySize({required String deviceId}) async {
+    final output = await _deviceShell(deviceId, ['wm', 'size']);
+    return parseDisplaySize(output);
+  }
+
+  /// Parses a single-line device name from `settings get` or `getprop` output,
+  /// returning null for empty, `'null'`, multi-line, or error responses.
+  static String? parseDeviceName(String output) {
+    final lines = output
+        .split('\n')
+        .map((l) => l.trim())
+        .where((l) => l.isNotEmpty)
+        .toList();
+    if (lines.length != 1) return null;
+    final value = lines.first;
+    if (value.toLowerCase() == 'null' ||
+        value.startsWith('Exception') ||
+        value.startsWith('Error') ||
+        value.startsWith('Failure') ||
+        value.startsWith('cmd:')) {
+      return null;
+    }
+    return value;
+  }
+
+  /// Queries the user-friendly device name via adb shell, trying global
+  /// `device_name`, secure `bluetooth_name`, and `ro.product.marketname`.
+  static Future<String?> getDeviceName({required String deviceId}) async {
+    const queries = [
+      ['settings', 'get', 'global', 'device_name'],
+      ['settings', 'get', 'secure', 'bluetooth_name'],
+      ['getprop', 'ro.product.marketname'],
+    ];
+    for (final args in queries) {
+      final parsed = parseDeviceName(await _deviceShell(deviceId, args));
+      if (parsed != null) return parsed;
+    }
+    return null;
   }
 
   /// Extracts video encoder flags from `scrcpy --list-encoders` output.

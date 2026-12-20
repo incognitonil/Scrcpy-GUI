@@ -102,6 +102,9 @@ class _CommonCommandsPanelState extends State<CommonCommandsPanel> {
     final notifier = Provider.of<CommandNotifier>(context);
     final cmd = notifier.current;
     final hasDevices = videoCodecOptions.isNotEmpty;
+    final displaySize = notifier.selectedDeviceDisplaySize;
+    final defaultBitRate = notifier.defaultVideoBitRate;
+    final defaultWindowTitle = notifier.defaultWindowTitle;
 
     final options = [
       PanelOption(
@@ -113,6 +116,7 @@ class _CommonCommandsPanelState extends State<CommonCommandsPanel> {
         build: (o) => CustomTextField(
           label: o.label,
           value: cmd.windowTitle,
+          hint: defaultWindowTitle != null ? 'Auto ($defaultWindowTitle)' : null,
           onChanged: (val) => notifier.update(cmd.copyWith(windowTitle: val)),
           tooltip: o.description,
         ),
@@ -236,14 +240,16 @@ class _CommonCommandsPanelState extends State<CommonCommandsPanel> {
       PanelOption(
         flag: '--video-bit-rate',
         label: 'Video Bit Rate',
-        description:
-            "Encode the video at the given bit rate, expressed in bits/s. Unit suffixes are supported: 'K' (x1000) and 'M' (x1000000). Default is 8M (8000000).",
+        description: defaultBitRate != null && displaySize != null
+            ? "Encode the video at the given bit rate, expressed in bits/s. Unit suffixes are supported: 'K' (x1000) and 'M' (x1000000). Auto-scaled to $defaultBitRate for ${displaySize.width}x${displaySize.height} (scrcpy default is 8M at 1080p)."
+            : "Encode the video at the given bit rate, expressed in bits/s. Unit suffixes are supported: 'K' (x1000) and 'M' (x1000000). Default is 8M (8000000) at 1080p, scaled automatically by device resolution.",
         inUse: cmd.videoBitRate.isNotEmpty,
         onClear: () => notifier.update(notifier.current.copyWith(videoBitRate: '')),
         build: (o) => CustomTextField(
           label: o.label,
           inputFormatters: CustomTextField.bitRate,
           value: cmd.videoBitRate,
+          hint: defaultBitRate != null ? 'Auto ($defaultBitRate)' : null,
           onChanged: (val) => notifier.update(cmd.copyWith(videoBitRate: val)),
           tooltip: o.description,
         ),

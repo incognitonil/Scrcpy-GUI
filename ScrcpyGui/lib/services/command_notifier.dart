@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
+import '../models/phone_info_model.dart';
 import '../models/scrcpy_command.dart';
 import 'device_manager_service.dart';
 import 'settings_service.dart';
@@ -114,6 +115,27 @@ class CommandNotifier extends ChangeNotifier {
     );
   }
 
+  DisplaySize? get selectedDeviceDisplaySize {
+    final serial = _deviceManager?.selectedDevice;
+    if (serial == null) return null;
+    return DeviceManagerService.devicesInfo[serial]?.displaySize;
+  }
+
+  String? defaultVideoBitRateFor(ScrcpyCommand c) {
+    final size = selectedDeviceDisplaySize;
+    if (size == null) return null;
+    return ScrcpyCommand.scaledDefaultVideoBitRate(
+      size.width,
+      size.height,
+      maxSize: c.maxSize,
+    );
+  }
+
+  String? get defaultVideoBitRate => defaultVideoBitRateFor(_current);
+
+  /// Default window title for the selected device (`<friendly name> <serial> <model>`).
+  String? get defaultWindowTitle => _deviceManager?.selectedDeviceTitle;
+
   /// Full command string including base, serial, window title, and shortcut mod.
   /// An empty recording name is dated now, so callers that run or save the
   /// command read this at that moment instead of reusing an older string.
@@ -128,6 +150,7 @@ class CommandNotifier extends ChangeNotifier {
     final cli = c.toCliString(
       recordingsDirectory: recordingsDirectory,
       now: _clock(),
+      defaultVideoBitRate: defaultVideoBitRateFor(c),
     );
     final serialPart = (serial != null &&
             serial.isNotEmpty &&
@@ -135,19 +158,21 @@ class CommandNotifier extends ChangeNotifier {
         ? '--serial=$serial'
         : '';
 
-    String finalWindowTitle = '';
-    if (c.recordEnabled) finalWindowTitle = 'record-';
-    if (c.windowTitle.isEmpty && c.selectedPackage.isNotEmpty) {
-      finalWindowTitle += c.selectedPackage;
-    } else if (c.windowTitle.isNotEmpty) {
-      finalWindowTitle += c.windowTitle;
-    } else {
-      finalWindowTitle += 'ScrcpyGui';
+    final baseTitle = c.windowTitle.isNotEmpty
+        ? c.windowTitle
+        : (c.selectedPackage.isNotEmpty
+            ? c.selectedPackage
+            : (defaultWindowTitle ?? ''));
+    final finalWindowTitle = baseTitle.isEmpty
+        ? ''
+        : (c.recordEnabled ? 'record-$baseTitle' : baseTitle);
+    String windowTitlePart = '';
+    if (finalWindowTitle.isNotEmpty) {
+      final escaped = finalWindowTitle.replaceAll('"', '\\"');
+      windowTitlePart = finalWindowTitle.contains(' ')
+          ? '--window-title="$escaped"'
+          : '--window-title=$escaped';
     }
-    final escaped = finalWindowTitle.replaceAll('"', '\\"');
-    final windowTitlePart = finalWindowTitle.contains(' ')
-        ? '--window-title="$escaped"'
-        : '--window-title=$escaped';
 
     final shortcutMod = SettingsService.currentSettings?.shortcutMod ?? [];
     final shortcutPart = shortcutMod.isNotEmpty

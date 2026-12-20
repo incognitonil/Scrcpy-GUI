@@ -221,13 +221,17 @@ class DeviceManagerService extends ChangeNotifier {
     };
 
     final rawEncoders = await AdbService.loadScrcpyEncoders(deviceId: deviceId);
+    final displaySize = await AdbService.getDisplaySize(deviceId: deviceId);
+    final deviceName = await AdbService.getDeviceName(deviceId: deviceId);
 
     return PhoneInfoModel(
       deviceId: deviceId,
+      deviceName: deviceName,
       packages: packages,
       packageLabels: packageLabels,
       audioCodecs: AdbService.parseAudioEncoders(rawEncoders),
       videoCodecs: AdbService.parseVideoEncoders(rawEncoders),
+      displaySize: displaySize,
     );
   }
 
@@ -257,6 +261,27 @@ class DeviceManagerService extends ChangeNotifier {
   /// }
   /// ```
   PhoneInfoModel? getDeviceInfo(String deviceId) => devicesInfo[deviceId];
+
+  /// Picker label for [device], including its cached friendly name if known.
+  String labelFor(AdbDevice device) =>
+      device.labelWith(friendlyName: devicesInfo[device.serial]?.deviceName);
+
+  /// Default window title for the currently selected device:
+  /// `<friendly name> <serial> <model>`, omitting missing parts.
+  String? get selectedDeviceTitle {
+    final serial = _selectedDevice;
+    if (serial == null || serial.isEmpty) return null;
+    final friendlyName = devicesInfo[serial]?.deviceName;
+    final device = _devices.where((d) => d.serial == serial).firstOrNull;
+    if (device != null) {
+      return device.displayTitle(friendlyName: friendlyName);
+    }
+    return [
+      if (friendlyName != null && friendlyName.trim().isNotEmpty)
+        friendlyName.trim(),
+      serial,
+    ].join(' ');
+  }
 
   /// Dispose resources when service is destroyed
   ///
