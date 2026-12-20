@@ -17,11 +17,14 @@ import '../services/settings_service.dart';
 import '../services/adb_service.dart';
 import '../services/shell_runner.dart';
 import '../utils/command_executor.dart';
+import '../utils/virtual_display_ratio.dart';
 import '../services/linux_shortcut_service.dart';
 import '../services/macos_shortcut_service.dart';
 import '../services/windows_shortcut_service.dart';
 import '../theme/app_theme_colors.dart';
 import '../widgets/app_tile.dart';
+import '../widgets/custom_checkbox.dart';
+import '../widgets/custom_searchbar.dart';
 import '../widgets/icon_fetch_method_picker.dart';
 import '../widgets/page_header.dart';
 import '../widgets/panel_section.dart';
@@ -172,28 +175,27 @@ class _AppDrawerPageState extends State<AppDrawerPage> {
     final dm = _deviceManager ?? context.read<DeviceManagerService>();
     final deviceId = dm.selectedDevice;
     final controller = context.read<AppIconController>();
+    final settings = controller.appDrawerSettings;
+    final displaySize = deviceId == null
+        ? null
+        : DeviceManagerService.devicesInfo[deviceId]?.displaySize;
 
-    var template = controller.appDrawerSettings.appLaunchCommand.trim();
-    if (template.isEmpty) template = AppDrawerSettings.defaultCommand;
-    template = AdbService.normalizeScrcpyExecutable(template);
-
-    final buffer = StringBuffer(template);
-
-    if (deviceId != null &&
-        !template.contains('--serial') &&
-        !AdbService.hasDeviceSelector(template)) {
-      buffer.write(' --serial=$deviceId');
-    }
-    buffer.write(' --start-app=$packageName');
-    if (!template.contains('--window-title')) {
-      buffer.write(' --window-title=$packageName');
-    }
+    final command = buildAppLaunchCommand(
+      template: settings.appLaunchCommand,
+      packageName: packageName,
+      useVirtualDisplay: settings.useVirtualDisplay,
+      virtualDisplayRatio: settings.virtualDisplayRatio,
+      deviceDisplaySize: displaySize,
+      serial: deviceId,
+      windowTitle: packageName,
+      quoteWindowTitle: false,
+    );
 
     // The appended --serial, --start-app and --window-title are not device
     // selectors, so the device check sees the same as it would on template.
     await CommandExecutor.runOnSelectedDevice(
       context,
-      buffer.toString(),
+      command,
       source: 'AppDrawer/LaunchApp',
       onBlocked: (reason) => LogService.warning(
         'AppDrawer/launchApp',
@@ -207,21 +209,26 @@ class _AppDrawerPageState extends State<AppDrawerPage> {
     AppIconController controller,
   ) async {
     final label = controller.labelFor(packageName);
+    final settings = controller.appDrawerSettings;
+    final serial = context.read<DeviceManagerService>().selectedDevice;
+    final displaySize = serial == null
+        ? null
+        : DeviceManagerService.devicesInfo[serial]?.displaySize;
 
     // Build the same command as _launchApp. The selected device's serial is
     // baked in, since scrcpy refuses to start with two phones attached.
-    var template = controller.appDrawerSettings.appLaunchCommand.trim();
-    if (template.isEmpty) template = AppDrawerSettings.defaultCommand;
-    template = AdbService.normalizeScrcpyExecutable(template);
-    final buffer = StringBuffer(template);
-    buffer.write(' --start-app=$packageName');
-    if (!template.contains('--window-title')) {
-      buffer.write(' "--window-title=$label"');
-    }
-    final serial = context.read<DeviceManagerService>().selectedDevice;
+    final baseCommand = buildAppLaunchCommand(
+      template: settings.appLaunchCommand,
+      packageName: packageName,
+      useVirtualDisplay: settings.useVirtualDisplay,
+      virtualDisplayRatio: settings.virtualDisplayRatio,
+      deviceDisplaySize: displaySize,
+      windowTitle: label,
+      quoteWindowTitle: true,
+    );
     final command = serial == null
-        ? buffer.toString()
-        : AdbService.applySerial(buffer.toString(), serial);
+        ? baseCommand
+        : AdbService.applySerial(baseCommand, serial);
 
     final iconFile =
         controller.iconFor(packageName) ?? _scriptCachedIcons[packageName];
@@ -457,7 +464,7 @@ class _AppDrawerPageState extends State<AppDrawerPage> {
           body: Column(
             children: [
               _buildHeader(dm, controller),
-              if (hasDevice) _buildCommandBar(),
+              if (hasDevice) _buildCommandBar(dm, controller),
               if (controller.isLoading) _buildLoadingBanner(controller),
               if (!hasDevice)
                 _buildNoDevice()
@@ -1249,8 +1256,29 @@ class _AppDrawerPageState extends State<AppDrawerPage> {
     );
   }
 
-  Widget _buildCommandBar() {
+  Widget _buildCommandBar(
+    DeviceManagerService dm,
+    AppIconController controller,
+  ) {
     const defaultCmd = AppDrawerSettings.defaultCommand;
+    final deviceId = dm.selectedDevice;
+    final displaySize = deviceId == null
+        ? null
+        : DeviceManagerService.devicesInfo[deviceId]?.displaySize;
+    final settings = controller.appDrawerSettings;
+    final useVd = settings.useVirtualDisplay;
+    final ratioInput = settings.virtualDisplayRatio;
+    final nativeLabel = displaySize != null
+        ? 'Native ${formatNativeRatio(displaySize)}'
+        : 'Native';
+    final validRatio = isValidAspectRatioInput(ratioInput);
+    final resolvedSize = useVd && validRatio
+        ? resolveVirtualDisplaySize(
+            ratioInput: ratioInput,
+            deviceSize: displaySize,
+          )
+        : null;
+
     return AnimatedSize(
       duration: const Duration(milliseconds: 180),
       curve: Curves.easeInOut,
@@ -1259,37 +1287,116 @@ class _AppDrawerPageState extends State<AppDrawerPage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            InkWell(
-              onTap: () => setState(() => _commandExpanded = !_commandExpanded),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 20,
-                  vertical: 8,
-                ),
-                child: Row(
-                  children: [
-                    Icon(
-                      Icons.terminal,
-                      size: 16,
-                      color: context.appTextSecondary,
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 2, 20, 2),
+              child: Wrap(
+                spacing: 12,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  SizedBox(
+                    width: 170,
+                    child: CustomCheckbox(
+                      label: 'Virtual Display',
+                      value: useVd,
+                      onChanged: controller.setUseVirtualDisplay,
+                      tooltip:
+                          'Launch apps in a new virtual display (--new-display)',
                     ),
-                    const SizedBox(width: 8),
-                    Text(
-                      'App Launch Command',
-                      style: TextStyle(
-                        color: context.appTextSecondary,
-                        fontSize: 13,
-                        fontWeight: FontWeight.w500,
+                  ),
+                  SizedBox(
+                    width: 200,
+                    child: CustomSearchBar(
+                      label: 'Ratio ($nativeLabel)',
+                      value: ratioInput,
+                      suggestions: kVirtualDisplayRatioPresets,
+                      disabledReason: useVd
+                          ? null
+                          : 'Enable Virtual Display to choose a ratio',
+                      tooltip:
+                          'Aspect ratio (e.g. 2:3, 16:9) scaled to the device resolution. Leave empty for native.',
+                      onChanged: (val) => controller.setVirtualDisplayRatio(
+                        val.trim().toLowerCase() == 'native' ? '' : val,
+                      ),
+                      onClear: () => controller.setVirtualDisplayRatio(''),
+                    ),
+                  ),
+                  if (useVd) ...[
+                    if (!validRatio)
+                      const Text(
+                        'Invalid ratio (use W:H)',
+                        style: TextStyle(color: Colors.amber, fontSize: 12),
+                      )
+                    else if (resolvedSize != null)
+                      Tooltip(
+                        message: 'Scaled to device resolution',
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 6,
+                          ),
+                          decoration: BoxDecoration(
+                            color: context.appInputFill,
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(color: context.appDivider),
+                          ),
+                          child: Text(
+                            '${resolvedSize.width}×${resolvedSize.height}',
+                            style: kMonoStyle.copyWith(
+                              color: context.appTextSecondary,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ),
+                      )
+                    else
+                      Text(
+                        'Native size',
+                        style: TextStyle(
+                          color: context.appTextSecondary,
+                          fontSize: 12,
+                        ),
+                      ),
+                  ],
+                  InkWell(
+                    borderRadius: BorderRadius.circular(6),
+                    onTap: () =>
+                        setState(() => _commandExpanded = !_commandExpanded),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 6,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.terminal,
+                            size: 16,
+                            color: context.appTextSecondary,
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            'App Launch Command',
+                            style: TextStyle(
+                              color: context.appTextSecondary,
+                              fontSize: 13,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          Icon(
+                            _commandExpanded
+                                ? Icons.expand_less
+                                : Icons.expand_more,
+                            color: context.appTextSecondary,
+                            size: 18,
+                          ),
+                        ],
                       ),
                     ),
-                    const Spacer(),
-                    Icon(
-                      _commandExpanded ? Icons.expand_less : Icons.expand_more,
-                      color: context.appTextSecondary,
-                      size: 20,
-                    ),
-                  ],
-                ),
+                  ),
+                ],
               ),
             ),
             if (_commandExpanded)
@@ -1355,7 +1462,7 @@ class _AppDrawerPageState extends State<AppDrawerPage> {
                     ),
                     Tooltip(
                       message:
-                          '--serial, --start-app, and --window-title\n(if not present) are appended automatically',
+                          '--new-display is managed by the Virtual Display toggle above.\n--serial, --start-app, and --window-title\n(if not present) are appended automatically',
                       child: Icon(
                         Icons.info_outline,
                         size: 18,

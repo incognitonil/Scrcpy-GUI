@@ -56,10 +56,11 @@ class AppDrawerSettings {
   final bool otherCollapsed;
   final bool scriptsCollapsed;
   final bool includeSystemApps;
+  final bool useVirtualDisplay;
+  final String virtualDisplayRatio;
 
   /// Single source of truth for the default app-launch command.
-  static const String defaultCommand =
-      'scrcpy --pause-on-exit=if-error --new-display=1920x1080 --no-vd-system-decorations';
+  static const String defaultCommand = 'scrcpy --pause-on-exit=if-error';
 
   AppDrawerSettings({
     this.appLaunchCommand = defaultCommand,
@@ -72,6 +73,8 @@ class AppDrawerSettings {
     this.otherCollapsed = false,
     this.scriptsCollapsed = false,
     this.includeSystemApps = false,
+    this.useVirtualDisplay = true,
+    this.virtualDisplayRatio = '',
   })  : favorites = List.unmodifiable(favorites ?? const []),
         hiddenApps = List.unmodifiable(hiddenApps ?? const []),
         groups = List.unmodifiable(groups ?? const []);
@@ -87,6 +90,8 @@ class AppDrawerSettings {
     bool? otherCollapsed,
     bool? scriptsCollapsed,
     bool? includeSystemApps,
+    bool? useVirtualDisplay,
+    String? virtualDisplayRatio,
   }) =>
       AppDrawerSettings(
         appLaunchCommand: appLaunchCommand ?? this.appLaunchCommand,
@@ -99,6 +104,8 @@ class AppDrawerSettings {
         otherCollapsed: otherCollapsed ?? this.otherCollapsed,
         scriptsCollapsed: scriptsCollapsed ?? this.scriptsCollapsed,
         includeSystemApps: includeSystemApps ?? this.includeSystemApps,
+        useVirtualDisplay: useVirtualDisplay ?? this.useVirtualDisplay,
+        virtualDisplayRatio: virtualDisplayRatio ?? this.virtualDisplayRatio,
       );
 
   factory AppDrawerSettings.fromJson(Map<String, dynamic> json) =>
@@ -121,6 +128,8 @@ class AppDrawerSettings {
         otherCollapsed: json['otherCollapsed'] as bool? ?? false,
         scriptsCollapsed: json['scriptsCollapsed'] as bool? ?? false,
         includeSystemApps: json['includeSystemApps'] as bool? ?? false,
+        useVirtualDisplay: json['useVirtualDisplay'] as bool? ?? true,
+        virtualDisplayRatio: json['virtualDisplayRatio'] as String? ?? '',
       );
 
   Map<String, dynamic> toJson() => {
@@ -134,6 +143,8 @@ class AppDrawerSettings {
         'otherCollapsed': otherCollapsed,
         'scriptsCollapsed': scriptsCollapsed,
         'includeSystemApps': includeSystemApps,
+        'useVirtualDisplay': useVirtualDisplay,
+        'virtualDisplayRatio': virtualDisplayRatio,
       };
 
   String toJsonString() => jsonEncode(toJson());

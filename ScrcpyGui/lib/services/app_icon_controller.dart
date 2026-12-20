@@ -242,6 +242,12 @@ class AppIconController extends ChangeNotifier {
   void setIncludeSystemApps(bool value) =>
       _applySettings(appDrawerSettings.copyWith(includeSystemApps: value));
 
+  void setUseVirtualDisplay(bool value) =>
+      _applySettings(appDrawerSettings.copyWith(useVirtualDisplay: value));
+
+  void setVirtualDisplayRatio(String ratio) =>
+      _applySettings(appDrawerSettings.copyWith(virtualDisplayRatio: ratio));
+
   void toggleScriptsCollapsed() => _applySettings(
     appDrawerSettings.copyWith(
       scriptsCollapsed: !appDrawerSettings.scriptsCollapsed,
