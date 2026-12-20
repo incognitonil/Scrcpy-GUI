@@ -155,4 +155,54 @@ void main() {
       );
     });
   });
+
+  group('AppIconCache.isValidImageBytes', () {
+    test('accepts PNG, WebP, JPEG, GIF, and BMP headers', () {
+      expect(
+        AppIconCache.isValidImageBytes([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]),
+        isTrue,
+      );
+      expect(
+        AppIconCache.isValidImageBytes([
+          0x52, 0x49, 0x46, 0x46, 0x00, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50,
+        ]),
+        isTrue,
+      );
+      expect(AppIconCache.isValidImageBytes([0xFF, 0xD8, 0xFF, 0xE0]), isTrue);
+      expect(AppIconCache.isValidImageBytes([0x47, 0x49, 0x46, 0x38]), isTrue);
+      expect(AppIconCache.isValidImageBytes([0x42, 0x4D, 0x00, 0x00]), isTrue);
+    });
+
+    test('rejects binary XML, empty, and plain text payloads', () {
+      expect(
+        AppIconCache.isValidImageBytes([0x03, 0x00, 0x08, 0x00, 0x10, 0x00, 0x00, 0x00]),
+        isFalse,
+      );
+      expect(AppIconCache.isValidImageBytes([]), isFalse);
+      expect(AppIconCache.isValidImageBytes('icon'.codeUnits), isFalse);
+    });
+  });
+
+  group('AppIconCache.getCachedIconIfExists', () {
+    tearDown(() => SettingsService.debugSetSettings(null));
+
+    test('returns null for corrupt binary-XML .png and File for valid PNG', () async {
+      SettingsService.debugSetSettings(
+        AppSettings.defaultSettings().copyWith(appIconsDirectory: from.path),
+      );
+
+      final dir = Directory(AppIconCache.cachePathIn(from.path))
+        ..createSync(recursive: true);
+      File(p.join(dir.path, 'com.bad.xml.png')).writeAsBytesSync([
+        0x03, 0x00, 0x08, 0x00, 0x20, 0x00, 0x00, 0x00, 0x01, 0x00, 0x1C, 0x00,
+      ]);
+      File(p.join(dir.path, 'com.good.app.png')).writeAsBytesSync([
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D,
+      ]);
+
+      expect(await AppIconCache.getCachedIconIfExists('com.bad.xml'), isNull);
+      expect(await AppIconCache.getCachedIconIfExists('com.good.app'), isNotNull);
+      expect(await AppIconCache.getCachedIconIfExists('com.missing.app'), isNull);
+    });
+  });
 }

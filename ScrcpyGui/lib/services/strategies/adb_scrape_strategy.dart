@@ -97,6 +97,14 @@ class AdbScrapeStrategy implements IconFetchStrategy {
     'xxxhdpi', 'xxhdpi', 'xhdpi', 'hdpi', 'mdpi', 'ldpi',
   ];
 
+  static bool _isAbiSplit(String apkPath) {
+    final lower = apkPath.toLowerCase();
+    return lower.contains('split_config.arm64_v8a') ||
+        lower.contains('split_config.armeabi_v7a') ||
+        lower.contains('split_config.x86_64') ||
+        lower.contains('split_config.x86');
+  }
+
   // Scan APK zip entries for the best launcher icon PNG/WebP by density heuristic.
   ArchiveFile? _findIconEntry(Archive archive) {
     final candidates = archive.files.where((f) {
@@ -106,6 +114,8 @@ class AdbScrapeStrategy implements IconFetchStrategy {
       final basename = name.substring(name.lastIndexOf('/') + 1);
       return basename.contains('ic_launcher') &&
           !basename.contains('_background') &&
+          !basename.contains('_monochrome') &&
+          !basename.endsWith('.9.png') &&
           (basename.endsWith('.png') || basename.endsWith('.webp'));
     }).toList();
 
@@ -216,6 +226,7 @@ class AdbScrapeStrategy implements IconFetchStrategy {
       if (pendingIcon.contains(pkg)) {
         // Phase A: heuristic zip scan
         for (final apkPath in allApkPaths) {
+          if (_isAbiSplit(apkPath)) continue;
           final pullResult = await AdbService.runAdbProcess(
             ['-s', deviceId, 'pull', apkPath, tempApk.path],
           );
@@ -230,11 +241,13 @@ class AdbScrapeStrategy implements IconFetchStrategy {
             final iconEntry = _findIconEntry(archive);
             if (iconEntry != null) {
               final iconBytes = iconEntry.content as List<int>;
-              final cacheFile = await AppIconCache.cacheFile(pkg);
-              await cacheFile.writeAsBytes(iconBytes);
-              iconFile = cacheFile;
-              pendingIcon.remove(pkg);
-              break;
+              if (AppIconCache.isValidImageBytes(iconBytes)) {
+                final cacheFile = await AppIconCache.cacheFile(pkg);
+                await cacheFile.writeAsBytes(iconBytes);
+                iconFile = cacheFile;
+                pendingIcon.remove(pkg);
+                break;
+              }
             }
           } catch (_) {}
         }
@@ -321,6 +334,82 @@ class AdbScrapeStrategy implements IconFetchStrategy {
     }
   }
 
+  List<String> _resolveIconAcrossTables({
+    required List<int> rootResIds,
+    required List<Uint8List> arscTables,
+    required Map<String, Uint8List> xmlCache,
+    required Archive? currentArchive,
+    int maxDepth = 3,
+  }) {
+    final visitedResIds = <int>{};
+    final rasterOut = <String>[];
+    final seenRaster = <String>{};
+
+    void resolveLevel(List<int> resIds, int depth) {
+      if (depth > maxDepth) return;
+      final nextXmlResIds = <int>[];
+
+      for (final resId in resIds) {
+        if (!visitedResIds.add(resId)) continue;
+        final candidates = resolveDrawableCandidates(
+          arscTables: arscTables,
+          resId: resId,
+        );
+        for (final path in candidates.rasterPaths) {
+          if (seenRaster.add(path)) rasterOut.add(path);
+        }
+        if (candidates.rasterPaths.isEmpty && depth < maxDepth) {
+          for (final xmlPath in candidates.xmlPaths) {
+            var xmlBytes = xmlCache[xmlPath];
+            if (xmlBytes == null && currentArchive != null) {
+              final entry = currentArchive.files.firstWhere(
+                (f) => f.isFile && f.name == xmlPath,
+                orElse: () => ArchiveFile('', 0, Uint8List(0)),
+              );
+              if (entry.size > 0) {
+                xmlBytes = Uint8List.fromList(entry.content as List<int>);
+                xmlCache[xmlPath] = xmlBytes;
+              }
+            }
+            if (xmlBytes != null) {
+              for (final refId in parseDrawableXmlRefIds(xmlBytes)) {
+                if (!visitedResIds.contains(refId)) {
+                  nextXmlResIds.add(refId);
+                }
+              }
+            }
+          }
+        }
+      }
+
+      if (rasterOut.isEmpty && nextXmlResIds.isNotEmpty) {
+        resolveLevel(nextXmlResIds, depth + 1);
+      }
+    }
+
+    resolveLevel(rootResIds, 0);
+    return rasterOut;
+  }
+
+  List<int>? _extractValidRasterFromArchive(
+    Archive archive,
+    List<String> rasterPaths,
+  ) {
+    for (final iconPath in rasterPaths) {
+      final entry = archive.files.firstWhere(
+        (f) => f.isFile && f.name == iconPath,
+        orElse: () => ArchiveFile('', 0, Uint8List(0)),
+      );
+      if (entry.size > 0) {
+        final bytes = entry.content as List<int>;
+        if (AppIconCache.isValidImageBytes(bytes)) {
+          return bytes;
+        }
+      }
+    }
+    return null;
+  }
+
   Future<File?> _extractViaArsc({
     required String pkg,
     required String deviceId,
@@ -341,90 +430,111 @@ class AdbScrapeStrategy implements IconFetchStrategy {
       );
       if (pullResult.exitCode != 0) return null;
 
-      final archive = ZipDecoder().decodeBytes(await tempApk.readAsBytes());
+      final baseArchive = ZipDecoder().decodeBytes(await tempApk.readAsBytes());
       final unresolvedId =
-          _tryExtractLabel(archive, pkg, pendingLabel, onLabelDiscovered);
+          _tryExtractLabel(baseArchive, pkg, pendingLabel, onLabelDiscovered);
       if (unresolvedId != null) onUnresolvedLabelResId?.call(unresolvedId);
 
-      final manifestEntry = archive.files.firstWhere(
+      final manifestEntry = baseArchive.files.firstWhere(
         (f) => f.name == 'AndroidManifest.xml',
         orElse: () => ArchiveFile('', 0, Uint8List(0)),
       );
-      final arscEntry = archive.files.firstWhere(
+      final arscEntry = baseArchive.files.firstWhere(
         (f) => f.name == 'resources.arsc',
         orElse: () => ArchiveFile('', 0, Uint8List(0)),
       );
 
       if (manifestEntry.size == 0 || arscEntry.size == 0) return null;
 
-      final outResId = <int?>[];
-      final iconPaths = resolveIconPaths(
-        arscBytes: Uint8List.fromList(arscEntry.content as List<int>),
-        manifestBytes: Uint8List.fromList(manifestEntry.content as List<int>),
-        outResId: outResId,
+      final manifestBytes = Uint8List.fromList(manifestEntry.content as List<int>);
+      final baseArscBytes = Uint8List.fromList(arscEntry.content as List<int>);
+      final iconResIds = parseManifestIconResIds(manifestBytes);
+      if (iconResIds.isEmpty) return null;
+
+      final arscTables = <Uint8List>[baseArscBytes];
+      final xmlCache = <String, Uint8List>{};
+
+      final baseRasterPaths = _resolveIconAcrossTables(
+        rootResIds: iconResIds,
+        arscTables: arscTables,
+        xmlCache: xmlCache,
+        currentArchive: baseArchive,
+      );
+      final baseFallbackBytes =
+          _extractValidRasterFromArchive(baseArchive, baseRasterPaths);
+
+      final hasDensitySplit = allApkPaths.any(
+        (p) =>
+            !p.endsWith('base.apk') &&
+            !_isAbiSplit(p) &&
+            _densityOrder.any((d) => p.contains('split_config.$d')),
       );
 
-      // base.apk arsc gave no paths, try each density split's own arsc
-      if (iconPaths.isEmpty && outResId.isNotEmpty && outResId.first != null) {
-        final iconResId = outResId.first!;
-        for (final splitPath in allApkPaths) {
-          if (splitPath.endsWith('base.apk')) continue;
-          final splitPull = await AdbService.runAdbProcess(
-            ['-s', deviceId, 'pull', splitPath, tempApk.path],
-          );
-          if (splitPull.exitCode != 0) continue;
-          try {
-            final splitArc = ZipDecoder().decodeBytes(await tempApk.readAsBytes());
-            final splitArscEntry = splitArc.files.firstWhere(
-              (f) => f.name == 'resources.arsc',
-              orElse: () => ArchiveFile('', 0, Uint8List(0)),
-            );
-            if (splitArscEntry.size == 0) continue;
-
-            final splitPaths = resolveResIdFromArsc(
-              arscBytes: Uint8List.fromList(splitArscEntry.content as List<int>),
-              resId: iconResId,
-            );
-            if (splitPaths.isEmpty) continue;
-
-            for (final iconPath in splitPaths) {
-              final entry = splitArc.files.firstWhere(
-                (f) => f.isFile && f.name == iconPath,
-                orElse: () => ArchiveFile('', 0, Uint8List(0)),
-              );
-              if (entry.size > 0) {
-                final cacheFile = await AppIconCache.cacheFile(pkg);
-                await cacheFile.writeAsBytes(entry.content as List<int>);
-                return cacheFile;
-              }
-            }
-          } catch (_) {}
-        }
-        return null;
-      } else if (iconPaths.isEmpty) {
-        return null;
+      if (baseFallbackBytes != null && !hasDensitySplit) {
+        final cacheFile = await AppIconCache.cacheFile(pkg);
+        await cacheFile.writeAsBytes(baseFallbackBytes);
+        return cacheFile;
       }
 
-      // Search all splits for the resolved paths
-      for (final apkPath in allApkPaths) {
-        final pullRes = await AdbService.runAdbProcess(
-          ['-s', deviceId, 'pull', apkPath, tempApk.path],
+      final seenPaths = <String>{...baseRasterPaths};
+      final newlyDiscoveredPaths = <String>[];
+
+      for (final splitPath in allApkPaths) {
+        if (splitPath == basePath || _isAbiSplit(splitPath)) continue;
+        final splitPull = await AdbService.runAdbProcess(
+          ['-s', deviceId, 'pull', splitPath, tempApk.path],
         );
-        if (pullRes.exitCode != 0) continue;
+        if (splitPull.exitCode != 0) continue;
+
         try {
-          final arc = ZipDecoder().decodeBytes(await tempApk.readAsBytes());
-          for (final iconPath in iconPaths) {
-            final entry = arc.files.firstWhere(
-              (f) => f.isFile && f.name == iconPath,
-              orElse: () => ArchiveFile('', 0, Uint8List(0)),
-            );
-            if (entry.size > 0) {
-              final cacheFile = await AppIconCache.cacheFile(pkg);
-              await cacheFile.writeAsBytes(entry.content as List<int>);
-              return cacheFile;
-            }
+          final splitArc = ZipDecoder().decodeBytes(await tempApk.readAsBytes());
+          final splitArscEntry = splitArc.files.firstWhere(
+            (f) => f.name == 'resources.arsc',
+            orElse: () => ArchiveFile('', 0, Uint8List(0)),
+          );
+          if (splitArscEntry.size > 0) {
+            arscTables.add(Uint8List.fromList(splitArscEntry.content as List<int>));
+          }
+
+          final resolvedPaths = _resolveIconAcrossTables(
+            rootResIds: iconResIds,
+            arscTables: arscTables,
+            xmlCache: xmlCache,
+            currentArchive: splitArc,
+          );
+          for (final p in resolvedPaths) {
+            if (seenPaths.add(p)) newlyDiscoveredPaths.add(p);
+          }
+
+          final splitBytes = _extractValidRasterFromArchive(splitArc, resolvedPaths);
+          if (splitBytes != null) {
+            final cacheFile = await AppIconCache.cacheFile(pkg);
+            await cacheFile.writeAsBytes(splitBytes);
+            return cacheFile;
           }
         } catch (_) {}
+      }
+
+      if (baseFallbackBytes != null) {
+        final cacheFile = await AppIconCache.cacheFile(pkg);
+        await cacheFile.writeAsBytes(baseFallbackBytes);
+        return cacheFile;
+      }
+
+      if (newlyDiscoveredPaths.isNotEmpty) {
+        final baseRetry = await AdbService.runAdbProcess(
+          ['-s', deviceId, 'pull', basePath, tempApk.path],
+        );
+        if (baseRetry.exitCode == 0) {
+          final retryArc = ZipDecoder().decodeBytes(await tempApk.readAsBytes());
+          final retryBytes =
+              _extractValidRasterFromArchive(retryArc, newlyDiscoveredPaths);
+          if (retryBytes != null) {
+            final cacheFile = await AppIconCache.cacheFile(pkg);
+            await cacheFile.writeAsBytes(retryBytes);
+            return cacheFile;
+          }
+        }
       }
 
       return null;

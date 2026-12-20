@@ -78,11 +78,71 @@ class AppIconCache {
     return File(p.join(dir.path, '$packageName.png'));
   }
 
-  /// Returns the cached [File] for [packageName] if it exists on disk.
-  /// Returns null if not cached. Does NOT fetch anything.
+  /// Returns true when [bytes] begins with a Flutter-decodable raster image
+  /// signature (PNG, WebP, JPEG, GIF, or BMP).
+  ///
+  /// Used to reject non-raster payloads (such as Android binary XML `03 00 08 00`
+  /// adaptive-icon descriptors) that may have been written to `.png` files.
+  static bool isValidImageBytes(List<int> bytes) {
+    if (bytes.length >= 8 &&
+        bytes[0] == 0x89 &&
+        bytes[1] == 0x50 &&
+        bytes[2] == 0x4E &&
+        bytes[3] == 0x47 &&
+        bytes[4] == 0x0D &&
+        bytes[5] == 0x0A &&
+        bytes[6] == 0x1A &&
+        bytes[7] == 0x0A) {
+      return true; // PNG
+    }
+    if (bytes.length >= 12 &&
+        bytes[0] == 0x52 &&
+        bytes[1] == 0x49 &&
+        bytes[2] == 0x46 &&
+        bytes[3] == 0x46 &&
+        bytes[8] == 0x57 &&
+        bytes[9] == 0x45 &&
+        bytes[10] == 0x42 &&
+        bytes[11] == 0x50) {
+      return true; // WebP (RIFF....WEBP)
+    }
+    if (bytes.length >= 3 &&
+        bytes[0] == 0xFF &&
+        bytes[1] == 0xD8 &&
+        bytes[2] == 0xFF) {
+      return true; // JPEG
+    }
+    if (bytes.length >= 4 &&
+        bytes[0] == 0x47 &&
+        bytes[1] == 0x49 &&
+        bytes[2] == 0x46 &&
+        bytes[3] == 0x38) {
+      return true; // GIF (GIF8)
+    }
+    if (bytes.length >= 2 && bytes[0] == 0x42 && bytes[1] == 0x4D) {
+      return true; // BMP (BM)
+    }
+    return false;
+  }
+
+  /// Returns the cached [File] for [packageName] if it exists on disk and
+  /// begins with a valid raster image header.
+  /// Returns null if not cached or corrupt. Does NOT fetch anything.
   static Future<File?> getCachedIconIfExists(String packageName) async {
     final file = await cacheFile(packageName);
-    return await file.exists() ? file : null;
+    if (!await file.exists()) return null;
+    try {
+      final raf = await file.open();
+      final List<int> header;
+      try {
+        header = await raf.read(12);
+      } finally {
+        await raf.close();
+      }
+      return isValidImageBytes(header) ? file : null;
+    } catch (_) {
+      return null;
+    }
   }
 
   static Future<File> _labelCacheFile() async {
