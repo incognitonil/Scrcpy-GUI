@@ -424,7 +424,21 @@ void showManageGroupsDialog(
 /// Continue becomes "Refresh all icons" and refetches every app.
 Future<void> showFetchMissingDialog(BuildContext context) async {
   final controller = context.read<AppIconController>();
-  final missingCount = controller.missingPackages.length;
+  final missing = controller.missingPackages;
+  final missingCount = missing.length;
+  final missingDetails = <({String pkg, String reason})>[];
+  var missingIconCount = 0;
+  var missingLabelCount = 0;
+  for (final pkg in missing) {
+    final hasIcon = (controller.icons[pkg]?.path ?? '').isNotEmpty;
+    final hasLabel = controller.labels[pkg] != pkg;
+    if (!hasIcon) missingIconCount++;
+    if (!hasLabel) missingLabelCount++;
+    final reason = (!hasIcon && !hasLabel)
+        ? 'icon & label'
+        : (!hasIcon ? 'icon' : 'label');
+    missingDetails.add((pkg: pkg, reason: reason));
+  }
 
   var method = controller.appDrawerSettings.iconFetchMethod;
   var autoInstall = false;
@@ -452,6 +466,63 @@ Future<void> showFetchMissingDialog(BuildContext context) async {
                       : 'All apps are up to date.',
                   style: TextStyle(color: ctx.appTextSecondary, fontSize: 13),
                 ),
+                if (missingDetails.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    '$missingIconCount missing icon, $missingLabelCount missing label',
+                    style: TextStyle(
+                      color: ctx.appTextSecondary,
+                      fontSize: 12,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 140),
+                    child: Container(
+                      decoration: BoxDecoration(
+                        color: ctx.appBackground,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: ctx.appDivider),
+                      ),
+                      child: ListView.builder(
+                        shrinkWrap: true,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 6,
+                        ),
+                        itemCount: missingDetails.length,
+                        itemBuilder: (_, i) {
+                          final item = missingDetails[i];
+                          return Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 2),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    item.pkg,
+                                    style: TextStyle(
+                                      color: ctx.appTextPrimary,
+                                      fontSize: 12,
+                                    ),
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Text(
+                                  item.reason,
+                                  style: TextStyle(
+                                    color: ctx.appTextSecondary,
+                                    fontSize: 11,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 16),
                 CustomDropdown(
                   label: 'Fetch method',

@@ -142,7 +142,7 @@ void main() {
   });
 
   group('parseManifestIconResIds', () {
-    test('returns application icon, roundIcon, and launcher activity icon in order', () {
+    test('returns launcher activity icon before application icon and roundIcon', () {
       final manifest = _buildBinaryXml(
         strings: [
           'http://schemas.android.com/apk/res/android',
@@ -193,8 +193,161 @@ void main() {
 
       expect(
         parseManifestIconResIds(manifest),
-        [0x7f030001, 0x7f030002, 0x7f030003],
+        [0x7f030003, 0x7f030001, 0x7f030002],
       );
+    });
+
+    test('preferredActivity overrides default launcher and deprioritizes disabled aliases', () {
+      final manifest = _buildBinaryXml(
+        strings: [
+          'http://schemas.android.com/apk/res/android',
+          'icon',
+          'name',
+          'enabled',
+          'package',
+          'manifest',
+          'application',
+          'activity',
+          'activity-alias',
+          'intent-filter',
+          'action',
+          'category',
+          'android.intent.action.MAIN',
+          'android.intent.category.LAUNCHER',
+          'com.example.app',
+          '.MainActivity',
+          '.AltAlias',
+        ],
+        resMap: [0, 0x01010002, 0x01010003, 0x0101000e, 0],
+        nodes: [
+          _XmlNode.start('manifest', [
+            _XmlAttr(ns: -1, name: 4, dataType: 0x03, data: 14),
+          ]),
+          _XmlNode.start('application', [
+            _XmlAttr(ns: 0, name: 1, dataType: 0x01, data: 0x7f030001),
+          ]),
+          _XmlNode.start('activity', [
+            _XmlAttr(ns: 0, name: 2, dataType: 0x03, data: 15),
+            _XmlAttr(ns: 0, name: 1, dataType: 0x01, data: 0x7f030002),
+          ]),
+          _XmlNode.start('intent-filter', []),
+          _XmlNode.start('action', [_XmlAttr(ns: 0, name: 2, dataType: 0x03, data: 12)]),
+          _XmlNode.end('action'),
+          _XmlNode.start('category', [_XmlAttr(ns: 0, name: 2, dataType: 0x03, data: 13)]),
+          _XmlNode.end('category'),
+          _XmlNode.end('intent-filter'),
+          _XmlNode.end('activity'),
+          // Disabled alias unless selected as preferredActivity
+          _XmlNode.start('activity-alias', [
+            _XmlAttr(ns: 0, name: 2, dataType: 0x03, data: 16),
+            _XmlAttr(ns: 0, name: 3, dataType: 0x12, data: 0), // enabled=false
+            _XmlAttr(ns: 0, name: 1, dataType: 0x01, data: 0x7f030009),
+          ]),
+          _XmlNode.start('intent-filter', []),
+          _XmlNode.start('action', [_XmlAttr(ns: 0, name: 2, dataType: 0x03, data: 12)]),
+          _XmlNode.end('action'),
+          _XmlNode.start('category', [_XmlAttr(ns: 0, name: 2, dataType: 0x03, data: 13)]),
+          _XmlNode.end('category'),
+          _XmlNode.end('intent-filter'),
+          _XmlNode.end('activity-alias'),
+          _XmlNode.end('application'),
+          _XmlNode.end('manifest'),
+        ],
+      );
+
+      expect(
+        parseManifestIconResIds(manifest),
+        [0x7f030002, 0x7f030001, 0x7f030009],
+      );
+      expect(
+        parseManifestIconResIds(manifest, preferredActivity: 'com.example.app/.AltAlias'),
+        [0x7f030009, 0x7f030002, 0x7f030001],
+      );
+    });
+  });
+
+  group('labels and colors across tables', () {
+    test('resolveAppLabel prefers launcher activity label over application label', () {
+      final manifest = _buildBinaryXml(
+        strings: [
+          'http://schemas.android.com/apk/res/android',
+          'label',
+          'name',
+          'manifest',
+          'application',
+          'activity',
+          'intent-filter',
+          'action',
+          'category',
+          'android.intent.action.MAIN',
+          'android.intent.category.LAUNCHER',
+          'App Fallback Name',
+          'Launcher Display Name',
+        ],
+        resMap: [0, 0x01010001, 0x01010003],
+        nodes: [
+          _XmlNode.start('manifest', []),
+          _XmlNode.start('application', [
+            _XmlAttr(ns: 0, name: 1, dataType: 0x03, data: 11),
+          ]),
+          _XmlNode.start('activity', [
+            _XmlAttr(ns: 0, name: 1, dataType: 0x03, data: 12),
+          ]),
+          _XmlNode.start('intent-filter', []),
+          _XmlNode.start('action', [_XmlAttr(ns: 0, name: 2, dataType: 0x03, data: 9)]),
+          _XmlNode.end('action'),
+          _XmlNode.start('category', [_XmlAttr(ns: 0, name: 2, dataType: 0x03, data: 10)]),
+          _XmlNode.end('category'),
+          _XmlNode.end('intent-filter'),
+          _XmlNode.end('activity'),
+          _XmlNode.end('application'),
+          _XmlNode.end('manifest'),
+        ],
+      );
+
+      expect(resolveAppLabel(manifestBytes: manifest), 'Launcher Display Name');
+    });
+
+    test('resolveStringResIdFromArscTables resolves cross-split @string references', () {
+      final baseArsc = _buildArscTable(
+        strings: [],
+        configs: [
+          _TypeConfig(typeId: 4, entryIdx: 0, density: 0, dataType: 0x01, data: 0x7f040001),
+        ],
+      );
+      final splitArsc = _buildArscTable(
+        strings: ['Split App Name'],
+        configs: [
+          _TypeConfig(typeId: 4, entryIdx: 1, density: 0, dataType: 0x03, data: 0),
+        ],
+      );
+
+      expect(
+        resolveStringResIdFromArscTables(
+          arscTables: [baseArsc, splitArsc],
+          resId: 0x7f040000,
+        ),
+        'Split App Name',
+      );
+    });
+
+    test('resolveColorResId decodes ARGB8, RGB8, ARGB4, RGB4, and references', () {
+      final arsc = _buildArscTable(
+        strings: [],
+        configs: [
+          _TypeConfig(typeId: 5, entryIdx: 0, density: 0, dataType: 0x1c, data: 0x80112233), // ARGB8
+          _TypeConfig(typeId: 5, entryIdx: 1, density: 0, dataType: 0x1d, data: 0x00445566), // RGB8
+          _TypeConfig(typeId: 5, entryIdx: 2, density: 0, dataType: 0x1e, data: 0x8ABC), // ARGB4
+          _TypeConfig(typeId: 5, entryIdx: 3, density: 0, dataType: 0x1f, data: 0x0DEF), // RGB4
+          _TypeConfig(typeId: 5, entryIdx: 4, density: 0, dataType: 0x01, data: 0x7f050001), // ref -> RGB8
+        ],
+      );
+
+      expect(resolveColorResId(arscTables: [arsc], resId: 0x7f050000), 0x80112233);
+      expect(resolveColorResId(arscTables: [arsc], resId: 0x7f050001), 0xFF445566);
+      expect(resolveColorResId(arscTables: [arsc], resId: 0x7f050002), 0x88AABBCC);
+      expect(resolveColorResId(arscTables: [arsc], resId: 0x7f050003), 0xFFDDEEFF);
+      expect(resolveColorResId(arscTables: [arsc], resId: 0x7f050004), 0xFF445566);
     });
   });
 }

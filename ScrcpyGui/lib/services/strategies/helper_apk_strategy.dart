@@ -161,6 +161,7 @@ class HelperApkStrategy implements IconFetchStrategy {
     }
 
     // Step 6: Load icons in batches
+    final resolvedIcons = <String>{};
     final iconDir = Directory('${tempDir.path}/icons');
     if (await iconDir.exists()) {
       final iconFiles = await iconDir.list().toList();
@@ -181,9 +182,18 @@ class HelperApkStrategy implements IconFetchStrategy {
             final pkg = fileName.replaceAll('.png', '');
 
             if (labels.containsKey(pkg)) {
+              final bytes = await file.readAsBytes();
+              if (!AppIconCache.isValidImageBytes(bytes)) {
+                LogService.debug(
+                  'HelperApkStrategy',
+                  'Skipping invalid icon bytes for $pkg',
+                );
+                continue;
+              }
               final cacheFile = await AppIconCache.cacheFile(pkg);
-              await file.copy(cacheFile.path);
+              await cacheFile.writeAsBytes(bytes);
               batchResults[pkg] = cacheFile;
+              resolvedIcons.add(pkg);
               loaded++;
             }
           }
@@ -192,6 +202,26 @@ class HelperApkStrategy implements IconFetchStrategy {
         onBatchDone(batchResults);
         onProgress?.call(loaded, iconFiles.length, 'Loading icons...');
       }
+    }
+
+    final stillMissing = <String>[];
+    for (final pkg in packages) {
+      final missIcon = !resolvedIcons.contains(pkg);
+      final label = labels[pkg];
+      final missLabel = label == null || label.isEmpty || label == pkg;
+      if (missIcon || missLabel) {
+        final what = [
+          if (missIcon) 'icon',
+          if (missLabel) 'label',
+        ].join('&');
+        stillMissing.add('$pkg ($what)');
+      }
+    }
+    if (stillMissing.isNotEmpty) {
+      LogService.warning(
+        'HelperApkStrategy',
+        'Still missing after export (${stillMissing.length}): ${stillMissing.join(', ')}',
+      );
     }
 
     // Step 7: Clean up device and temp directory

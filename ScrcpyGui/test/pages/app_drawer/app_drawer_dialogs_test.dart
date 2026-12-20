@@ -179,5 +179,24 @@ void main() {
 
       expect(c.appDrawerSettings.iconFetchMethod, IconFetchMethod.helperApk);
     });
+
+    testWidgets('shows missing package names and missing reason breakdown', (
+      tester,
+    ) async {
+      final c = InMemoryController(const []);
+      c.labels['com.missing.icon'] = 'Missing Icon App';
+      c.icons['com.missing.icon'] = null;
+      c.labels['com.missing.both'] = 'com.missing.both';
+      c.icons['com.missing.both'] = null;
+
+      await _pumpOpener(tester, c, showFetchMissingDialog);
+
+      expect(find.text('2 apps have missing icons or labels.'), findsOneWidget);
+      expect(find.text('2 missing icon, 1 missing label'), findsOneWidget);
+      expect(find.text('com.missing.icon'), findsOneWidget);
+      expect(find.text('icon'), findsOneWidget);
+      expect(find.text('com.missing.both'), findsOneWidget);
+      expect(find.text('icon & label'), findsOneWidget);
+    });
   });
 }
