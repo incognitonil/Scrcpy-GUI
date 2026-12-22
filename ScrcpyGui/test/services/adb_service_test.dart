@@ -237,8 +237,16 @@ emulator-5554          offline transport_id:5
       final devices = AdbService.parseDevices(output);
 
       expect(devices[0].label, '28ff090 (unauthorized)');
-      expect(devices[1].label, 'Pixel 7 (192.168.1.20:5555)');
+      expect(devices[1].label, '192.168.1.20:5555 Pixel 7');
       expect(devices[2].label, 'emulator-5554 (offline)');
+      expect(
+        devices[1].labelWith(friendlyName: 'Work Phone'),
+        'Work Phone 192.168.1.20:5555 Pixel 7',
+      );
+      expect(
+        devices[0].labelWith(friendlyName: 'Work Phone'),
+        'Work Phone 28ff090 (unauthorized)',
+      );
     });
   });
 }
